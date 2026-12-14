@@ -2,7 +2,7 @@ using System.Collections.Concurrent;
 using FraudShield.Entities;
 using FraudShield.Service;
 
-namespace FraudShield.Util.Background
+namespace FraudShield.Background
 {
     public class ScheduledSweep
     {

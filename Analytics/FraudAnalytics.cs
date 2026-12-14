@@ -1,7 +1,7 @@
 using FraudShield.Entities;
 using System.Collections.Concurrent;
 
-namespace FraudShield.Util.Analytics
+namespace FraudShield.Analytics
 {
     public class FraudAnalytics
     {

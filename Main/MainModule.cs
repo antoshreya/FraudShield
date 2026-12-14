@@ -1,8 +1,8 @@
 
+using FraudShield.Background;
 using FraudShield.Entities;
 using FraudShield.Service;
-using FraudShield.Util.Background;
-using FraudShield.Util.Streaming;
+using FraudShield.Streaming;
 using System.Diagnostics;
 
 namespace FraudShield.Main
@@ -27,6 +27,8 @@ namespace FraudShield.Main
 
                 activeCardIds = service.GetActiveCardIds();
                 merchantIds = service.GetInitialMerchantIds(10);
+                Console.WriteLine($"Active Cards: {activeCardIds.Count}");
+                Console.WriteLine($"Merchants: {merchantIds.Count}");
             }
             catch (Exception ex)
             {

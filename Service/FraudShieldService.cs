@@ -1,7 +1,8 @@
+
+using FraudShield.Background;
 using FraudShield.Dao;
 using FraudShield.Entities;
 using FraudShield.Exceptions;
-using FraudShield.Util.Background;
 using System.Collections.Concurrent;
 
 namespace FraudShield.Service
@@ -53,7 +54,9 @@ namespace FraudShield.Service
                 .Where(r => r.Active)
                 .Select(r => r.Threshold);
 
-            decimal score = EvaluateAmountRules(transaction.Amount, activeThresholds);
+            decimal score = EvaluateAmountRules(
+                transaction.Amount,
+                activeThresholds);
 
             if (recentCountForCard > DefaultMaxTransactionsPerWindow)
             {
@@ -68,13 +71,14 @@ namespace FraudShield.Service
             return Math.Min(score, 100m);
         }
 
-        // Polymorphic risk scoring across a mixed list of payment instruments with no type checks.
+        // Polymorphic risk scoring across mixed payment instruments
         public decimal CalculateTotalInstrumentRisk(
             IEnumerable<PaymentInstrument> instruments)
         {
             ArgumentNullException.ThrowIfNull(instruments);
 
             decimal total = 0m;
+
             foreach (PaymentInstrument instrument in instruments)
             {
                 total += instrument.CalculateRiskWeight();
@@ -84,12 +88,14 @@ namespace FraudShield.Service
         }
     }
 
-    public class FraudShieldService
+    public class FraudShieldService : IFraudShieldService
     {
-        private readonly FraudShieldDao dao;
+        private readonly IFraudShieldDao dao;
         private readonly ProcessingRules processingRules;
         private readonly AlertService alertService;
-        private readonly ConcurrentDictionary<int, object> _cardBlockLocks = new ConcurrentDictionary<int, object>();
+
+        private readonly ConcurrentDictionary<int, object> _cardBlockLocks =
+            new ConcurrentDictionary<int, object>();
 
         public AlertService AlertService => alertService;
 
@@ -101,7 +107,7 @@ namespace FraudShield.Service
 
         // Used by Moq unit tests and dependency injection
         public FraudShieldService(
-            FraudShieldDao dao,
+            IFraudShieldDao dao,
             AlertService? alertService = null,
             ProcessingRules? processingRules = null)
         {
@@ -110,7 +116,7 @@ namespace FraudShield.Service
             this.processingRules = processingRules ?? new ProcessingRules();
         }
 
-        // Startup lookups delegated cleanly through Service -> DAO -> Database
+        // Startup lookups
         public void VerifyDatabaseConnection()
         {
             dao.VerifyConnection();
@@ -124,6 +130,56 @@ namespace FraudShield.Service
         public List<int> GetInitialMerchantIds(int topCount = 10)
         {
             return dao.GetInitialMerchantIds(topCount);
+        }
+
+        // NEW: Get active card details for manual transaction entry
+        public List<Card> GetActiveCards()
+        {
+            return dao.GetActiveCards();
+        }
+
+        // NEW: Get merchant details for manual transaction entry
+        public List<Merchant> GetAllMerchants()
+        {
+            return dao.GetAllMerchants();
+        }
+
+        // NEW: Create a manual transaction and return its database ID
+        public int CreateManualTransaction(
+            int cardId,
+            int merchantId,
+            decimal amount,
+            DateTime occurredAt)
+        {
+            if (amount <= 0)
+            {
+                throw new ArgumentOutOfRangeException(
+                    nameof(amount),
+                    "Transaction amount must be greater than zero.");
+            }
+
+            string? status = dao.GetCardStatus(cardId);
+
+            if (status == null)
+            {
+                throw new CardNotFoundException(
+                    "Card not found. Card ID: " + cardId);
+            }
+
+            if (string.Equals(
+                status,
+                "Blocked",
+                StringComparison.OrdinalIgnoreCase))
+            {
+                throw new CardBlockedException(
+                    "Transaction rejected. This card is already blocked.");
+            }
+
+            return dao.InsertTransactionWithId(
+                cardId,
+                merchantId,
+                amount,
+                occurredAt);
         }
 
         // 1. Register card
@@ -185,18 +241,22 @@ namespace FraudShield.Service
             dao.InsertTransaction(cardId, merchantId, amount, occurredAt);
         }
 
-        // Batch-record buffered transactions (validating card status per distinct card)
+        // Batch-record buffered transactions
         public int RecordTransactionsBatch(IEnumerable<Transaction> transactions)
         {
             ArgumentNullException.ThrowIfNull(transactions);
+
             List<Transaction> validTransactions = new List<Transaction>();
 
             foreach (Transaction transaction in transactions)
             {
                 string? status = dao.GetCardStatus(transaction.CardID);
+
                 if (status == null)
                 {
-                    throw new CardNotFoundException("Card not found. Card ID: " + transaction.CardID);
+                    throw new CardNotFoundException(
+                        "Card not found. Card ID: " + transaction.CardID
+                    );
                 }
 
                 if (string.Equals(status, "Blocked", StringComparison.OrdinalIgnoreCase))
@@ -208,10 +268,11 @@ namespace FraudShield.Service
             }
 
             dao.InsertTransactionsBatch(validTransactions);
+
             return validTransactions.Count;
         }
 
-        // 5. Evaluate transaction risk, flag gray-zone/velocity violations, and auto-block hard-threshold breaches
+        // 5. Evaluate transaction risk
         public decimal EvaluateRisk(int transactionId)
         {
             Transaction? transaction = dao.GetTransactionById(transactionId);
@@ -231,9 +292,14 @@ namespace FraudShield.Service
             }
 
             List<decimal> thresholds = dao.GetActiveRiskRuleThresholds();
-            decimal riskScore = processingRules.EvaluateAmountRules(transaction.Amount, thresholds);
+
+            decimal riskScore = processingRules.EvaluateAmountRules(
+                transaction.Amount,
+                thresholds
+            );
 
             List<string> reasons = new List<string>();
+
             if (riskScore > 0)
             {
                 reasons.Add("High transaction amount");
@@ -241,7 +307,8 @@ namespace FraudShield.Service
 
             int transactionCount = dao.GetTransactionCountForCard(
                 transaction.CardID,
-                transaction.OccurredAt.AddMinutes(-ProcessingRules.DefaultVelocityWindowMinutes),
+                transaction.OccurredAt.AddMinutes(
+                    -ProcessingRules.DefaultVelocityWindowMinutes),
                 transaction.OccurredAt
             );
 
@@ -260,23 +327,40 @@ namespace FraudShield.Service
                     : "Hard risk threshold exceeded";
 
                 bool shouldSendAlerts;
-                object cardLock = _cardBlockLocks.GetOrAdd(transaction.CardID, _ => new object());
+
+                object cardLock = _cardBlockLocks.GetOrAdd(
+                    transaction.CardID,
+                    _ => new object()
+                );
+
                 lock (cardLock)
                 {
                     string? currentCardStatus = dao.GetCardStatus(transaction.CardID);
+
                     FlagTransaction(transactionId, finalScore, reason);
+
                     BlockCard(transaction.CardID, reason);
+
                     dao.UpdateTransactionStatus(transactionId, "Declined");
-                    shouldSendAlerts = !string.Equals(currentCardStatus, "Blocked", StringComparison.OrdinalIgnoreCase);
+
+                    shouldSendAlerts = !string.Equals(
+                        currentCardStatus,
+                        "Blocked",
+                        StringComparison.OrdinalIgnoreCase
+                    );
                 }
 
-                // Avoid firing duplicate auto-block alerts if the card was already blocked
+                // Avoid duplicate auto-block alerts
                 if (shouldSendAlerts)
                 {
                     try
                     {
                         alertService
-                            .SendAutoBlockAlertsAsync(transaction.CardID, transactionId, finalScore, reason)
+                            .SendAutoBlockAlertsAsync(
+                                transaction.CardID,
+                                transactionId,
+                                finalScore,
+                                reason)
                             .GetAwaiter()
                             .GetResult();
                     }
@@ -294,6 +378,7 @@ namespace FraudShield.Service
                     : "Suspicious risk score";
 
                 FlagTransaction(transactionId, finalScore, reason);
+
                 dao.UpdateTransactionStatus(transactionId, "Flagged");
             }
             else
@@ -328,6 +413,7 @@ namespace FraudShield.Service
             }
 
             string status = approve ? "Approved" : "Rejected";
+
             bool updated = dao.UpdateFraudFlagStatus(flagId, status);
 
             if (!updated)
@@ -344,26 +430,18 @@ namespace FraudShield.Service
             return dao.GetMerchantRiskSnapshot(merchantId);
         }
 
-        // 9. Get all merchant risk snapshots (sync)
+        // 9. Get all merchant risk snapshots
         public List<MerchantRiskSnapshot> GetAllMerchantRiskSnapshots()
         {
             return dao.GetAllMerchantRiskSnapshots();
         }
 
-
         // 9b. Get all merchant risk snapshots asynchronously
         public Task<List<MerchantRiskSnapshot>> GetAllMerchantRiskSnapshotsAsync(
             CancellationToken cancellationToken = default)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-
-            List<MerchantRiskSnapshot> snapshots =
-                dao.GetAllMerchantRiskSnapshots();
-
-            return Task.FromResult(
-                snapshots ?? new List<MerchantRiskSnapshot>());
+            return dao.GetAllMerchantRiskSnapshotsAsync(cancellationToken);
         }
-
 
         // 10. Get recent pending fraud flags
         public List<FraudFlag> GetRecentPendingFlags()
@@ -375,6 +453,11 @@ namespace FraudShield.Service
         public List<Transaction> GetPendingTransactions()
         {
             return dao.GetPendingTransactions();
+        }
+
+        public List<FraudFlag> GetLatest20FraudFlags()
+        {
+            return dao.GetLatest20FraudFlags();
         }
 
         // 12. Get dormant cards

@@ -1,7 +1,7 @@
 using FraudShield.Entities;
 using System.Collections.Concurrent;
 
-namespace FraudShield.Util.Streaming
+namespace FraudShield.Streaming
 {
     public class TransactionProducer
     {

@@ -4,7 +4,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Threading.Channels;
 
-namespace FraudShield.Util.Streaming
+namespace FraudShield.Streaming
 {
     public class TransactionQueue : IDisposable
     {
@@ -65,7 +65,7 @@ namespace FraudShield.Util.Streaming
             private readonly Action<PendingBatchTracker> _onFinished;
             private readonly TaskCompletionSource _tcs =
                 new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            private int _remaining = 1; // Sentinel representing active loading until loop finishes
+            private int _remaining = 1;
 
             public PendingBatchTracker(Action<PendingBatchTracker> onFinished)
             {
@@ -271,7 +271,6 @@ namespace FraudShield.Util.Streaming
             _channel.Writer.TryComplete();
         }
 
-        // Load pending transactions from the database into the bounded channel without duplicates
         public async Task<int> LoadPendingTransactions(
             CancellationToken cancellationToken = default)
         {
@@ -284,7 +283,6 @@ namespace FraudShield.Util.Streaming
             return batch.Count;
         }
 
-        // Load pending transactions and return a batch handle tracking completion of those specific IDs
         public async Task<PendingTransactionBatch> LoadPendingTransactionsBatchAsync(
             CancellationToken cancellationToken = default)
         {
@@ -329,14 +327,12 @@ namespace FraudShield.Util.Streaming
             }
             finally
             {
-                // Release the loading sentinel so the batch completes once all enqueued items finish
                 tracker.MarkItemCompleted();
             }
 
             return new PendingTransactionBatch(enqueued, tracker);
         }
 
-        // Wait for a previously loaded pending batch using the active continuous workers
         public async Task WaitForPendingBatchAsync(
             PendingTransactionBatch batch,
             CancellationToken cancellationToken = default,
@@ -352,14 +348,12 @@ namespace FraudShield.Util.Streaming
 
             cancellationToken.ThrowIfCancellationRequested();
 
-            // When continuous workers are already running, they are the sole consumers
             if (Volatile.Read(ref _activeWorkers) > 0)
             {
                 await batch.WaitAsync(cancellationToken);
                 return;
             }
 
-            // Standalone callers without RunWorkersAsync use scoped workers for this wait only
             using CancellationTokenSource workerCts =
                 CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             Task workersTask = RunWorkersAsync(fallbackWorkerCount, workerCts.Token);
@@ -382,7 +376,6 @@ namespace FraudShield.Util.Streaming
             }
         }
 
-        // Wait for queued transactions to finish processing without spawning competing consumers
         public Task ProcessTransactions(int count)
         {
             return ProcessTransactions(count, workerCount: 4, CancellationToken.None);
@@ -446,7 +439,6 @@ namespace FraudShield.Util.Streaming
             }
         }
 
-        // Continuous consumer workers for live streaming until cancelled or completed
         public async Task RunWorkersAsync(
             int workerCount,
             CancellationToken cancellationToken)
@@ -472,7 +464,8 @@ namespace FraudShield.Util.Streaming
                                 }
                                 catch (Exception ex)
                                 {
-                                    Console.WriteLine($"[Worker Error] {ex.Message}");
+                                    Console.WriteLine("[Worker Error] Transaction processing failed.");
+                                    Console.WriteLine(ex.ToString());
                                 }
                             }
                         }
@@ -523,7 +516,6 @@ namespace FraudShield.Util.Streaming
             TimeSpan endToEnd = normalizedDecision - occurredAt;
             if (endToEnd > MaxRealtimeTimestampAge)
             {
-                // Pre-existing historical DB row (e.g., seeded days/weeks earlier)
                 return fallbackMs;
             }
 
@@ -560,13 +552,11 @@ namespace FraudShield.Util.Streaming
             {
                 Stopwatch processingTimer = Stopwatch.StartNew();
 
-                // Newly synthesized transactions (TransactionID == 0) are persisted via batch before evaluation
                 if (transaction.TransactionID <= 0)
                 {
                     int recorded = _service.RecordTransactionsBatch(new[] { transaction });
                     if (recorded == 0 || transaction.TransactionID <= 0)
                     {
-                        // Card was already blocked; skip scoring
                         return;
                     }
                 }

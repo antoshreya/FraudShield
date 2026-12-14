@@ -1,6 +1,6 @@
 using System.Collections.Concurrent;
 
-namespace FraudShield.Util.Background
+namespace FraudShield.Background
 {
     public class AlertService
     {

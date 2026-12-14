@@ -1,8 +1,8 @@
-using FraudShield.Util;
+
 using Microsoft.Data.SqlClient;
 using System.Data;
 
-namespace FraudShield.Database
+namespace FraudShield.Util
 {
     public enum DbParamKind
     {
@@ -45,8 +45,11 @@ namespace FraudShield.Database
         public static DbParam BigInt(string name, long value) =>
             new DbParam(name, value, DbParamKind.BigInt);
 
-        public static DbParam Decimal(string name, decimal value, byte precision, byte scale) =>
-            new DbParam(name, value, DbParamKind.Decimal, precision: precision, scale: scale);
+        public static DbParam Decimal(
+            string name, decimal value, byte precision, byte scale) =>
+            new DbParam(
+                name, value, DbParamKind.Decimal,
+                precision: precision, scale: scale);
 
         public static DbParam NVarChar(string name, string value, int size) =>
             new DbParam(name, value, DbParamKind.NVarChar, size: size);
@@ -60,14 +63,26 @@ namespace FraudShield.Database
         internal void AddTo(SqlCommand command)
         {
             object dbValue = Value ?? DBNull.Value;
+
             SqlParameter param = Kind switch
             {
-                DbParamKind.Int => command.Parameters.Add(Name, SqlDbType.Int),
-                DbParamKind.BigInt => command.Parameters.Add(Name, SqlDbType.BigInt),
+                DbParamKind.Int =>
+                    command.Parameters.Add(Name, SqlDbType.Int),
+
+                DbParamKind.BigInt =>
+                    command.Parameters.Add(Name, SqlDbType.BigInt),
+
                 DbParamKind.Decimal => CreateDecimalParameter(command),
-                DbParamKind.NVarChar => command.Parameters.Add(Name, SqlDbType.NVarChar, Size),
-                DbParamKind.VarChar => command.Parameters.Add(Name, SqlDbType.VarChar, Size),
-                DbParamKind.DateTime2 => command.Parameters.Add(Name, SqlDbType.DateTime2),
+
+                DbParamKind.NVarChar =>
+                    command.Parameters.Add(Name, SqlDbType.NVarChar, Size),
+
+                DbParamKind.VarChar =>
+                    command.Parameters.Add(Name, SqlDbType.VarChar, Size),
+
+                DbParamKind.DateTime2 =>
+                    command.Parameters.Add(Name, SqlDbType.DateTime2),
+
                 _ => throw new ArgumentOutOfRangeException(nameof(Kind))
             };
 
@@ -76,9 +91,12 @@ namespace FraudShield.Database
 
         private SqlParameter CreateDecimalParameter(SqlCommand command)
         {
-            SqlParameter param = command.Parameters.Add(Name, SqlDbType.Decimal);
+            SqlParameter param =
+                command.Parameters.Add(Name, SqlDbType.Decimal);
+
             param.Precision = Precision;
             param.Scale = Scale;
+
             return param;
         }
     }
@@ -94,15 +112,20 @@ namespace FraudShield.Database
 
         public object? this[string columnName] => _reader[columnName];
 
-        public int GetInt32(string columnName) => Convert.ToInt32(_reader[columnName]);
+        public int GetInt32(string columnName) =>
+            Convert.ToInt32(_reader[columnName]);
 
-        public int GetInt32(int ordinal) => Convert.ToInt32(_reader.GetInt64(ordinal));
+        public int GetInt32(int ordinal) =>
+            Convert.ToInt32(_reader.GetValue(ordinal));
 
-        public decimal GetDecimal(string columnName) => Convert.ToDecimal(_reader[columnName]);
+        public decimal GetDecimal(string columnName) =>
+            Convert.ToDecimal(_reader[columnName]);
 
-        public DateTime GetDateTime(string columnName) => Convert.ToDateTime(_reader[columnName]);
+        public DateTime GetDateTime(string columnName) =>
+            Convert.ToDateTime(_reader[columnName]);
 
-        public string GetString(string columnName) => _reader[columnName].ToString()!;
+        public string GetString(string columnName) =>
+            Convert.ToString(_reader[columnName]) ?? string.Empty;
     }
 
     public sealed class DbTransactionSession
@@ -110,19 +133,23 @@ namespace FraudShield.Database
         private readonly SqlConnection _connection;
         private readonly SqlTransaction _transaction;
 
-        internal DbTransactionSession(SqlConnection connection, SqlTransaction transaction)
+        internal DbTransactionSession(
+            SqlConnection connection,
+            SqlTransaction transaction)
         {
             _connection = connection;
             _transaction = transaction;
         }
 
-        public int ExecuteNonQuery(string query, params DbParam[] parameters)
+        public int ExecuteNonQuery(
+            string query,
+            params DbParam[] parameters)
         {
-            using SqlCommand command = new SqlCommand(query, _connection, _transaction);
+            using SqlCommand command =
+                new SqlCommand(query, _connection, _transaction);
+
             foreach (DbParam param in parameters)
-            {
                 param.AddTo(command);
-            }
 
             return command.ExecuteNonQuery();
         }
@@ -132,22 +159,23 @@ namespace FraudShield.Database
             Func<DbRow, T> mapper,
             IReadOnlyList<DbParam>? parameters = null)
         {
-            using SqlCommand command = new SqlCommand(query, _connection, _transaction);
+            using SqlCommand command =
+                new SqlCommand(query, _connection, _transaction);
+
             if (parameters != null)
             {
                 foreach (DbParam param in parameters)
-                {
                     param.AddTo(command);
-                }
             }
 
             List<T> results = new List<T>();
+
             using SqlDataReader reader = command.ExecuteReader();
+
             DbRow row = new DbRow(reader);
+
             while (reader.Read())
-            {
                 results.Add(mapper(row));
-            }
 
             return results;
         }
@@ -155,13 +183,15 @@ namespace FraudShield.Database
 
     public class DBConnection
     {
-        // Creates and opens a fresh pooled SqlConnection per operation so concurrent
-        // tasks never share an unsafe open SqlConnection or DataReader.
         private static SqlConnection GetConnection()
         {
             string connectionString = PropertyUtil.GetPropertyString();
-            SqlConnection connection = new SqlConnection(connectionString);
+
+            SqlConnection connection =
+                new SqlConnection(connectionString);
+
             connection.Open();
+
             return connection;
         }
 
@@ -169,20 +199,26 @@ namespace FraudShield.Database
             CancellationToken cancellationToken = default)
         {
             string connectionString = PropertyUtil.GetPropertyString();
-            SqlConnection connection = new SqlConnection(connectionString);
+
+            SqlConnection connection =
+                new SqlConnection(connectionString);
+
             await connection.OpenAsync(cancellationToken);
+
             return connection;
         }
 
-        public virtual void TestConnection(string errorMessage = "Database connection failed.")
+        public virtual void TestConnection(
+            string errorMessage = "Database connection failed.")
         {
             try
             {
                 using SqlConnection connection = GetConnection();
             }
-            catch (SqlException ex)
+            catch (Exception ex)
             {
-                throw new InvalidOperationException(errorMessage, ex);
+                throw new InvalidOperationException(
+                    $"{errorMessage} Details: {ex.Message}", ex);
             }
         }
 
@@ -194,12 +230,16 @@ namespace FraudShield.Database
             try
             {
                 using SqlConnection connection = GetConnection();
-                using SqlCommand command = CreateCommand(query, connection, parameters);
+
+                using SqlCommand command =
+                    CreateCommand(query, connection, parameters);
+
                 return command.ExecuteNonQuery();
             }
-            catch (SqlException ex)
+            catch (Exception ex)
             {
-                throw new InvalidOperationException(errorMessage, ex);
+                throw new InvalidOperationException(
+                    $"{errorMessage} Details: {ex.Message}", ex);
             }
         }
 
@@ -211,12 +251,16 @@ namespace FraudShield.Database
             try
             {
                 using SqlConnection connection = GetConnection();
-                using SqlCommand command = CreateCommand(query, connection, parameters);
+
+                using SqlCommand command =
+                    CreateCommand(query, connection, parameters);
+
                 return command.ExecuteScalar();
             }
-            catch (SqlException ex)
+            catch (Exception ex)
             {
-                throw new InvalidOperationException(errorMessage, ex);
+                throw new InvalidOperationException(
+                    $"{errorMessage} Details: {ex.Message}", ex);
             }
         }
 
@@ -229,21 +273,25 @@ namespace FraudShield.Database
             try
             {
                 using SqlConnection connection = GetConnection();
-                using SqlCommand command = CreateCommand(query, connection, parameters);
+
+                using SqlCommand command =
+                    CreateCommand(query, connection, parameters);
+
                 using SqlDataReader reader = command.ExecuteReader();
 
                 List<T> results = new List<T>();
+
                 DbRow row = new DbRow(reader);
+
                 while (reader.Read())
-                {
                     results.Add(mapper(row));
-                }
 
                 return results;
             }
-            catch (SqlException ex)
+            catch (Exception ex)
             {
-                throw new InvalidOperationException(errorMessage, ex);
+                throw new InvalidOperationException(
+                    $"{errorMessage} Details: {ex.Message}", ex);
             }
         }
 
@@ -256,19 +304,21 @@ namespace FraudShield.Database
             try
             {
                 using SqlConnection connection = GetConnection();
-                using SqlCommand command = CreateCommand(query, connection, parameters);
+
+                using SqlCommand command =
+                    CreateCommand(query, connection, parameters);
+
                 using SqlDataReader reader = command.ExecuteReader();
 
                 if (!reader.Read())
-                {
                     return default;
-                }
 
                 return mapper(new DbRow(reader));
             }
-            catch (SqlException ex)
+            catch (Exception ex)
             {
-                throw new InvalidOperationException(errorMessage, ex);
+                throw new InvalidOperationException(
+                    $"{errorMessage} Details: {ex.Message}", ex);
             }
         }
 
@@ -281,22 +331,28 @@ namespace FraudShield.Database
         {
             try
             {
-                await using SqlConnection connection = await GetConnectionAsync(cancellationToken);
-                await using SqlCommand command = CreateCommand(query, connection, parameters);
-                await using SqlDataReader reader = await command.ExecuteReaderAsync(cancellationToken);
+                await using SqlConnection connection =
+                    await GetConnectionAsync(cancellationToken);
+
+                await using SqlCommand command =
+                    CreateCommand(query, connection, parameters);
+
+                await using SqlDataReader reader =
+                    await command.ExecuteReaderAsync(cancellationToken);
 
                 List<T> results = new List<T>();
+
                 DbRow row = new DbRow(reader);
+
                 while (await reader.ReadAsync(cancellationToken))
-                {
                     results.Add(mapper(row));
-                }
 
                 return results;
             }
-            catch (SqlException ex)
+            catch (Exception ex)
             {
-                throw new InvalidOperationException(errorMessage, ex);
+                throw new InvalidOperationException(
+                    $"{errorMessage} Details: {ex.Message}", ex);
             }
         }
 
@@ -309,20 +365,24 @@ namespace FraudShield.Database
         {
             try
             {
-                await using SqlConnection connection = await GetConnectionAsync(cancellationToken);
-                await using SqlCommand command = CreateCommand(query, connection, parameters);
-                await using SqlDataReader reader = await command.ExecuteReaderAsync(cancellationToken);
+                await using SqlConnection connection =
+                    await GetConnectionAsync(cancellationToken);
+
+                await using SqlCommand command =
+                    CreateCommand(query, connection, parameters);
+
+                await using SqlDataReader reader =
+                    await command.ExecuteReaderAsync(cancellationToken);
 
                 if (!await reader.ReadAsync(cancellationToken))
-                {
                     return default;
-                }
 
                 return mapper(new DbRow(reader));
             }
-            catch (SqlException ex)
+            catch (Exception ex)
             {
-                throw new InvalidOperationException(errorMessage, ex);
+                throw new InvalidOperationException(
+                    $"{errorMessage} Details: {ex.Message}", ex);
             }
         }
 
@@ -333,20 +393,21 @@ namespace FraudShield.Database
             try
             {
                 using SqlConnection connection = GetConnection();
-                using SqlTransaction dbTx = connection.BeginTransaction();
+
+                using SqlTransaction dbTx =
+                    connection.BeginTransaction();
 
                 try
                 {
-                    DbTransactionSession session = new DbTransactionSession(connection, dbTx);
+                    DbTransactionSession session =
+                        new DbTransactionSession(connection, dbTx);
+
                     bool shouldCommit = work(session);
+
                     if (shouldCommit)
-                    {
                         dbTx.Commit();
-                    }
                     else
-                    {
                         dbTx.Rollback();
-                    }
 
                     return shouldCommit;
                 }
@@ -356,22 +417,22 @@ namespace FraudShield.Database
                     throw;
                 }
             }
-            catch (SqlException ex)
+            catch (Exception ex)
             {
-                throw new InvalidOperationException(errorMessage, ex);
+                throw new InvalidOperationException(
+                    $"{errorMessage} Details: {ex.Message}", ex);
             }
         }
 
         private static SqlCommand CreateCommand(
             string query,
             SqlConnection connection,
-            DbParam[] parameters)
+            params DbParam[] parameters)
         {
             SqlCommand command = new SqlCommand(query, connection);
+
             foreach (DbParam param in parameters)
-            {
                 param.AddTo(command);
-            }
 
             return command;
         }

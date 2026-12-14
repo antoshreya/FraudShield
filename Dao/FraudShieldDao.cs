@@ -1,9 +1,10 @@
-using FraudShield.Database;
+
 using FraudShield.Entities;
+using FraudShield.Util;
 
 namespace FraudShield.Dao
 {
-    public class FraudShieldDao
+    public class FraudShieldDao : IFraudShieldDao
     {
         private readonly DBConnection _db;
 
@@ -25,6 +26,7 @@ namespace FraudShield.Dao
         public virtual List<int> GetActiveCardIds()
         {
             const string query = "SELECT CardID FROM Card WHERE Status = 'Active' ORDER BY CardID";
+
             return _db.ExecuteReader(
                 query,
                 row => row.GetInt32("CardID"),
@@ -34,11 +36,52 @@ namespace FraudShield.Dao
         public virtual List<int> GetInitialMerchantIds(int topCount = 10)
         {
             const string query = "SELECT TOP (@TopCount) MerchantID FROM Merchant ORDER BY MerchantID";
+
             return _db.ExecuteReader(
                 query,
                 row => row.GetInt32("MerchantID"),
                 "Failed to load merchant IDs.",
                 DbParam.Int("@TopCount", topCount));
+        }
+
+        // NEW: Get complete details of active cards
+        public virtual List<Card> GetActiveCards()
+        {
+            const string query = @"
+                SELECT CardID, CustomerID, CardNumberMasked, Status
+                FROM Card
+                WHERE Status = 'Active'
+                ORDER BY CardID";
+
+            return _db.ExecuteReader(
+                query,
+                row => new Card
+                {
+                    CardID = row.GetInt32("CardID"),
+                    CustomerID = row.GetInt32("CustomerID"),
+                    CardNumberMasked = row.GetString("CardNumberMasked"),
+                    Status = row.GetString("Status")
+                },
+                "Failed to load active cards.");
+        }
+
+        // NEW: Get all merchant details
+        public virtual List<Merchant> GetAllMerchants()
+        {
+            const string query = @"
+                SELECT MerchantID, MerchantName, Category
+                FROM Merchant
+                ORDER BY MerchantID";
+
+            return _db.ExecuteReader(
+                query,
+                row => new Merchant
+                {
+                    MerchantID = row.GetInt32("MerchantID"),
+                    MerchantName = row.GetString("MerchantName"),
+                    Category = row.GetString("Category")
+                },
+                "Failed to load merchants.");
         }
 
         // 1. Insert card
@@ -60,6 +103,7 @@ namespace FraudShield.Dao
         public virtual string? GetCardStatus(int cardId)
         {
             const string query = "SELECT Status FROM Card WHERE CardID = @CardID";
+
             object? result = _db.ExecuteScalar(
                 query,
                 "Failed to retrieve card status.",
@@ -74,6 +118,7 @@ namespace FraudShield.Dao
         public virtual bool UpdateCardStatus(int cardId, string status)
         {
             const string query = "UPDATE Card SET Status = @Status WHERE CardID = @CardID";
+
             int affected = _db.ExecuteNonQuery(
                 query,
                 "Failed to update card status.",
@@ -116,28 +161,31 @@ namespace FraudShield.Dao
             return Convert.ToInt32(insertedId);
         }
 
-        // Parameterized batch execution for flushing buffered pipeline events
+        // 5. Batch insert transactions
         public virtual void InsertTransactionsBatch(IEnumerable<Transaction> transactions)
         {
             List<Transaction> list = transactions.ToList();
+
             if (list.Count == 0)
             {
                 return;
             }
 
-            const int chunkSize = 200; // 5 parameters per row -> 1000 parameters per batch (< 2100 limit)
+            const int chunkSize = 200;
 
             _db.ExecuteInTransaction(session =>
             {
                 for (int offset = 0; offset < list.Count; offset += chunkSize)
                 {
                     List<Transaction> chunk = list.Skip(offset).Take(chunkSize).ToList();
+
                     List<string> valueClauses = new List<string>(chunk.Count);
                     List<DbParam> parameters = new List<DbParam>(chunk.Count * 5);
 
                     for (int i = 0; i < chunk.Count; i++)
                     {
                         Transaction t = chunk[i];
+
                         string pCard = $"@c{i}";
                         string pMerchant = $"@m{i}";
                         string pAmount = $"@a{i}";
@@ -150,6 +198,7 @@ namespace FraudShield.Dao
                         parameters.Add(DbParam.Int(pMerchant, t.MerchantID));
                         parameters.Add(DbParam.Decimal(pAmount, t.Amount, precision: 12, scale: 2));
                         parameters.Add(DbParam.DateTime2(pOccurred, t.OccurredAt));
+
                         parameters.Add(DbParam.NVarChar(
                             pStatus,
                             string.IsNullOrWhiteSpace(t.Status) ? "Pending" : t.Status,
@@ -158,7 +207,8 @@ namespace FraudShield.Dao
 
                     string query =
                         "INSERT INTO Transactiondb (CardID, MerchantID, Amount, OccurredAt, Status) " +
-                        "OUTPUT INSERTED.TransactionID VALUES " + string.Join(", ", valueClauses);
+                        "OUTPUT INSERTED.TransactionID VALUES " +
+                        string.Join(", ", valueClauses);
 
                     List<int> insertedIds = session.ExecuteReader(
                         query,
@@ -175,6 +225,7 @@ namespace FraudShield.Dao
             }, "Batch transaction insert failed.");
         }
 
+        // 6. Update transaction status
         public virtual bool UpdateTransactionStatus(int transactionId, string status)
         {
             const string query =
@@ -189,7 +240,7 @@ namespace FraudShield.Dao
             return affected > 0;
         }
 
-        // 5. Get transaction
+        // 7. Get transaction
         public virtual Transaction? GetTransactionById(int transactionId)
         {
             const string query =
@@ -203,11 +254,9 @@ namespace FraudShield.Dao
                 DbParam.BigInt("@TransactionID", transactionId));
         }
 
-        // 6. Get active amount-based risk rule thresholds
+        // 8. Get active risk rule thresholds
         public virtual List<decimal> GetActiveRiskRuleThresholds()
         {
-            // Filter to monetary amount rules (>= 500) so count/score rules (e.g. 1, 3, 5, 80)
-            // are not erroneously evaluated against transaction Amount.
             const string query =
                 "SELECT Threshold FROM RiskRule WHERE Active = 1 AND Threshold >= 500";
 
@@ -217,7 +266,7 @@ namespace FraudShield.Dao
                 "Failed to load active risk rules.");
         }
 
-        // 7. Get transaction count within rolling time window
+        // 9. Get transaction count within rolling time window
         public virtual int GetTransactionCountForCard(
             int cardId,
             DateTime startTime,
@@ -238,7 +287,7 @@ namespace FraudShield.Dao
             return Convert.ToInt32(count);
         }
 
-        // 8. Get dormant cards (no transactions within specified days)
+        // 10. Get dormant cards
         public virtual List<Card> GetDormantCards(int days)
         {
             const string query = @"
@@ -262,7 +311,7 @@ namespace FraudShield.Dao
                 DbParam.Int("@Days", days));
         }
 
-        // 9. Insert fraud flag and update transaction status atomically
+        // 11. Insert fraud flag and update transaction status atomically
         public virtual void InsertFraudFlag(
             int transactionId,
             decimal score,
@@ -285,7 +334,9 @@ namespace FraudShield.Dao
                 SET Status = 'Flagged'
                 WHERE TransactionID = @TransactionID AND Status = 'Pending'";
 
-            string safeReason = reason.Length > 200 ? reason.Substring(0, 200) : reason;
+            string safeReason = reason.Length > 200
+                ? reason.Substring(0, 200)
+                : reason;
 
             _db.ExecuteInTransaction(session =>
             {
@@ -305,7 +356,7 @@ namespace FraudShield.Dao
             }, "Failed to insert fraud flag atomically.");
         }
 
-        // 10. Update fraud flag status and linked transaction status atomically
+        // 12. Update fraud flag and linked transaction status atomically
         public virtual bool UpdateFraudFlagStatus(int flagId, string status)
         {
             const string updateFlagQuery =
@@ -341,13 +392,13 @@ namespace FraudShield.Dao
             }, "Failed to update fraud flag status atomically.");
         }
 
-        // 11. Get one merchant risk snapshot (sync)
+        // 13. Get one merchant risk snapshot
         public virtual MerchantRiskSnapshot GetMerchantRiskSnapshot(int merchantId)
         {
             return GetMerchantRiskSnapshotAsync(merchantId).GetAwaiter().GetResult();
         }
 
-        // 11b. Get one merchant risk snapshot (async, deduplicating flags per transaction)
+        // 13b. Get one merchant risk snapshot asynchronously
         public virtual async Task<MerchantRiskSnapshot> GetMerchantRiskSnapshotAsync(
             int merchantId,
             CancellationToken cancellationToken = default)
@@ -383,10 +434,13 @@ namespace FraudShield.Dao
                 cancellationToken,
                 DbParam.Int("@MerchantID", merchantId));
 
-            return snapshot ?? new MerchantRiskSnapshot { MerchantID = merchantId };
+            return snapshot ?? new MerchantRiskSnapshot
+            {
+                MerchantID = merchantId
+            };
         }
 
-        // 12. Get all merchant risk snapshots (single aggregated query with deduplicated flags)
+        // 14. Get all merchant risk snapshots
         public virtual List<MerchantRiskSnapshot> GetAllMerchantRiskSnapshots()
         {
             const string query = @"
@@ -420,10 +474,48 @@ namespace FraudShield.Dao
                 "Failed to fetch merchant risk snapshots.");
         }
 
+        // 14b. Get all merchant risk snapshots asynchronously
+        public virtual async Task<List<MerchantRiskSnapshot>> GetAllMerchantRiskSnapshotsAsync(
+            CancellationToken cancellationToken = default)
+        {
+            const string query = @"
+                WITH DedupFlags AS (
+                    SELECT TransactionID, MAX(RiskScore) AS RiskScore
+                    FROM FraudFlag
+                    GROUP BY TransactionID
+                )
+                SELECT
+                    m.MerchantID,
+                    COUNT(t.TransactionID) AS TotalTransactions,
+                    ISNULL(SUM(t.Amount), 0) AS TotalTransactionAmount,
+                    COUNT(df.TransactionID) AS FraudCount,
+                    ISNULL(AVG(df.RiskScore), 0) AS RiskScore
+                FROM Merchant m
+                LEFT JOIN Transactiondb t ON m.MerchantID = t.MerchantID
+                LEFT JOIN DedupFlags df ON t.TransactionID = df.TransactionID
+                GROUP BY m.MerchantID
+                ORDER BY m.MerchantID";
+
+            return await _db.ExecuteReaderAsync(
+                query,
+                row => new MerchantRiskSnapshot
+                {
+                    MerchantID = row.GetInt32("MerchantID"),
+                    TotalTransactions = row.GetInt32("TotalTransactions"),
+                    TotalTransactionAmount = row.GetDecimal("TotalTransactionAmount"),
+                    FraudCount = row.GetInt32("FraudCount"),
+                    RiskScore = row.GetDecimal("RiskScore")
+                },
+                "Failed to fetch merchant risk snapshots.",
+                cancellationToken);
+        }
+
+        // 15. Get all merchant IDs asynchronously
         public virtual async Task<List<int>> GetAllMerchantIdsAsync(
             CancellationToken cancellationToken = default)
         {
             const string query = "SELECT MerchantID FROM Merchant ORDER BY MerchantID";
+
             return await _db.ExecuteReaderAsync(
                 query,
                 row => row.GetInt32("MerchantID"),
@@ -431,22 +523,33 @@ namespace FraudShield.Dao
                 cancellationToken);
         }
 
-
-        // 13. Get 5 recent pending fraud flags
+        // 16. Get 5 most recent pending fraud flags
         public virtual List<FraudFlag> GetRecentPendingFlags()
         {
             const string query = @"
-        SELECT TOP 5 FlagID, TransactionID, RiskScore,
-               Reason, FlaggedAt, ReviewStatus
-        FROM FraudFlag
-        WHERE ReviewStatus = 'Pending'
-        ORDER BY FlaggedAt DESC";
+                SELECT TOP 5 FlagID, TransactionID, RiskScore,
+                       Reason, FlaggedAt, ReviewStatus
+                FROM FraudFlag
+                WHERE ReviewStatus = 'Pending'
+                ORDER BY FlaggedAt DESC, FlagID DESC";
 
             return QueryFraudFlags(query);
         }
 
+        // 17. Get the specific original fraud flags (Flag IDs 13 to 22)
+        public virtual List<FraudFlag> GetLatest20FraudFlags()
+        {
+            const string query = @"
+                SELECT FlagID, TransactionID, RiskScore,
+                       Reason, FlaggedAt, ReviewStatus
+                FROM FraudFlag
+                WHERE FlagID BETWEEN 13 AND 22
+                ORDER BY FlagID ASC";
 
-        // 14. Get all pending fraud flags (for SLA sweep)
+            return QueryFraudFlags(query);
+        }
+
+        // 18. Get all pending fraud flags for SLA sweep
         public virtual List<FraudFlag> GetAllPendingFlags()
         {
             const string query = @"
@@ -459,7 +562,7 @@ namespace FraudShield.Dao
             return QueryFraudFlags(query);
         }
 
-        // 15. Get pending transactions
+        // 19. Get pending transactions
         public virtual List<Transaction> GetPendingTransactions()
         {
             const string query =
@@ -501,6 +604,5 @@ namespace FraudShield.Dao
                 Status = row.GetString("Status")
             };
         }
-
     }
 }

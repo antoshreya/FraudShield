@@ -1,4 +1,6 @@
-namespace FraudShield.Main
+using FraudShield.Main;
+
+namespace FraudShield
 {
     internal class Program
     {
