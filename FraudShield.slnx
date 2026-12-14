@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="../FraudShield.Tests/FraudShield.Tests.csproj" Id="08a7d41d-afdf-4bae-93b4-f5bc2ed99496" />
+  <Project Path="FraudShield.csproj" />
+</Solution>
